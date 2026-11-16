@@ -2,3 +2,5 @@
 media/
 venv/
 license.json
+/backend/synch_przezbrojenia_errors.log
+/backend/synch_produkcja_errors.log

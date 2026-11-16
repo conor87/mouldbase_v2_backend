@@ -27,11 +27,14 @@ from models.calendar import CalendarEntry  # wa‘•ne przed create_all
 from routers.calendar import router as calendar_router
 from models.calendar_log import CalendarLog  # wa‘•ne przed create_all
 from routers.calendar_log import router as calendar_log_router
-from models.production import MachineGroup, MachineStatus, OrderType, ProductionOrder, ProductionTask, Workstation, Operation, OperationLog
+from models.production import MachineGroup, MachineStatus, OrderType, ProductionOrder, ProductionTask, Workstation, Operation, OperationLog, MachineShiftReport
 from routers.production import router as production_router
+from routers.machine_shift_reports import router as machine_shift_reports_router
 from routers.production_sync import router as production_sync_router
 from routers.production_preparation import router as production_preparation_router
+from models.service import ServiceShiftReport, ServiceShiftReportMould  # before create_all
 from routers.service import router as service_router
+from routers.service_shift_reports import router as service_shift_reports_router
 from routers.current_sv import router as current_sv_router
 from models.analytics import AnalyticaWorkers, AnalyticaMachines, AnalyticaService  # before create_all
 from routers.analytics import router as analytics_router
@@ -85,6 +88,50 @@ with engine.begin() as conn:
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_service_guides_mould_id ON service_guides (mould_id)"))
     conn.execute(text("ALTER TABLE service_guide_steps ADD COLUMN IF NOT EXISTS extra_photo_1 TEXT"))
     conn.execute(text("ALTER TABLE service_guide_steps ADD COLUMN IF NOT EXISTS extra_photo_2 TEXT"))
+    conn.execute(text("ALTER TABLE machine_shift_reports ADD COLUMN IF NOT EXISTS czy_zatwierdzony BOOLEAN NOT NULL DEFAULT FALSE"))
+    conn.execute(text("ALTER TABLE machine_shift_reports ADD COLUMN IF NOT EXISTS workstation_names TEXT"))
+    conn.execute(text("ALTER TABLE service_log ADD COLUMN IF NOT EXISTS workstation_id INTEGER"))
+    conn.execute(text("""
+        INSERT INTO service_shift_report_moulds (report_id, mould_id, role, mould_number)
+        SELECT r.id, m.id, 'serviced', COALESCE(m.mould_number, r.item_id)
+        FROM service_shift_reports r
+        LEFT JOIN moulds m ON UPPER(m.mould_number) = UPPER(r.item_id)
+        WHERE r.item_type = 'service'
+        ON CONFLICT (report_id, role) DO NOTHING
+    """))
+    conn.execute(text("""
+        INSERT INTO service_shift_report_moulds (report_id, mould_id, role, mould_number)
+        SELECT r.id, m.id, 'from', m.mould_number
+        FROM service_shift_reports r
+        JOIN changeovers c ON c.id = CASE WHEN r.item_id ~ '^[0-9]+$' THEN r.item_id::integer END
+        JOIN moulds m ON m.id = c.from_mould_id
+        WHERE r.item_type = 'changeover'
+        ON CONFLICT (report_id, role) DO NOTHING
+    """))
+    conn.execute(text("""
+        INSERT INTO service_shift_report_moulds (report_id, mould_id, role, mould_number)
+        SELECT r.id, m.id, 'to', m.mould_number
+        FROM service_shift_reports r
+        JOIN changeovers c ON c.id = CASE WHEN r.item_id ~ '^[0-9]+$' THEN r.item_id::integer END
+        JOIN moulds m ON m.id = c.to_mould_id
+        WHERE r.item_type = 'changeover'
+        ON CONFLICT (report_id, role) DO NOTHING
+    """))
+    conn.execute(text("""
+        UPDATE service_shift_reports r
+        SET title = 'Przezbrojenie #' || r.item_id
+        WHERE r.item_type = 'changeover'
+          AND r.title <> 'Przezbrojenie #' || r.item_id
+          AND EXISTS (SELECT 1 FROM service_shift_report_moulds m WHERE m.report_id = r.id AND m.role = 'from')
+          AND EXISTS (SELECT 1 FROM service_shift_report_moulds m WHERE m.report_id = r.id AND m.role = 'to')
+    """))
+    conn.execute(text("""
+        UPDATE service_shift_reports r
+        SET title = 'Serwis formy'
+        WHERE r.item_type = 'service'
+          AND r.title <> 'Serwis formy'
+          AND EXISTS (SELECT 1 FROM service_shift_report_moulds m WHERE m.report_id = r.id AND m.role = 'serviced')
+    """))
 
 app.include_router(auth_router)
 app.include_router(license_router)
@@ -98,8 +145,10 @@ app.include_router(calendar_router)
 app.include_router(calendar_log_router)
 app.include_router(production_sync_router)
 app.include_router(production_router)
+app.include_router(machine_shift_reports_router)
 app.include_router(production_preparation_router)
 app.include_router(service_router)
+app.include_router(service_shift_reports_router)
 app.include_router(current_sv_router)
 app.include_router(analytics_router)
 app.include_router(mes_session_router)

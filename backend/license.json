@@ -2,8 +2,8 @@
     "license": {
         "customer": "Lamela sp. z o.o.",
         "app": "MouldBase",
-        "valid_until": "2026-12-15",
-        "max_users": 30,
+        "valid_until": "2027-02-15",
+        "max_users": 40,
         "modules": [
             "moulds",
             "mes",

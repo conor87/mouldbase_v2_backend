@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Boolean, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Text, Boolean, ForeignKey, DateTime, Date, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -121,3 +121,25 @@ class OperationLog(Base):
     operation = relationship("Operation", back_populates="logs")
     status = relationship("MachineStatus", back_populates="operation_logs")
     workstation = relationship("Workstation", back_populates="logs")
+
+
+class MachineShiftReport(Base):
+    __tablename__ = "machine_shift_reports"
+    __table_args__ = (
+        UniqueConstraint("operator_id", "order_id", "shift_started_at", name="uq_machine_shift_report_order"),
+        CheckConstraint("remaining_hours BETWEEN 1 AND 8 OR remaining_hours IS NULL", name="ck_machine_shift_report_hours"),
+        CheckConstraint("is_completed OR remaining_hours IS NOT NULL", name="ck_machine_shift_report_choice"),
+        CheckConstraint("NOT is_completed OR remaining_hours IS NULL", name="ck_machine_shift_report_completed"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    report_date = Column(Date, nullable=False, index=True)
+    shift_started_at = Column(DateTime, nullable=False)
+    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    order_id = Column(Integer, ForeignKey("production_orders.id"), nullable=False, index=True)
+    remaining_hours = Column(Integer, nullable=True)
+    is_completed = Column(Boolean, nullable=False, default=False)
+    czy_zatwierdzony = Column(Boolean, nullable=False, default=False)
+    workstation_names = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
