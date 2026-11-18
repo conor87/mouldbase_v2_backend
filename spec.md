@@ -80,9 +80,9 @@ Widoki frontendu nie stanowią granicy bezpieczeństwa: każda operacja zapisu m
 
 ## 8. MES i raporty zmianowe
 
-`FR-MES-01` Operator wybiera lub przejmuje stanowisko i realizuje operacje produkcyjne albo zlecenia serwisu/przezbrojenia. Aktywność jest zapisywana w logach MES. Początek bieżącej zmiany w raportach jest ustalany na podstawie ostatniego logowania operatora bez późniejszego wylogowania.
+`FR-MES-01` Operator wybiera lub przejmuje stanowisko i realizuje operacje produkcyjne albo zlecenia serwisu/przezbrojenia. Aktywność jest zapisywana w logach MES. Raporty operatora obejmują czynności z całego wybranego dnia kalendarzowego, również wykonane przed wylogowaniem i ponownym zalogowaniem. Operator może uzupełnić raport z minionego dnia, ale nie z przyszłej daty.
 
-`FR-REPORT-01` Raport maszyny agreguje zlecenia produkcyjne operatora od początku bieżącej zmiany. Dla każdego zlecenia operator wybiera liczbę 1–8 godzin pozostałych na następną zmianę **albo** `+` oznaczające wykonanie. Zapis obejmuje datę, początek zmiany, operatora, zlecenie, stanowisko, deklarację i `czy_zatwierdzony`.
+`FR-REPORT-01` Raport maszyny agreguje zlecenia produkcyjne operatora z wybranego dnia, niezależnie od liczby logowań. Dla każdego zlecenia operator wybiera liczbę 1–8 godzin pozostałych na następną zmianę **albo** `+` oznaczające wykonanie. Zapis obejmuje datę, początek okresu raportu, operatora, zlecenie, stanowisko, deklarację i `czy_zatwierdzony`.
 
 `FR-REPORT-02` Raport serwisowy jest wspólny dla przezbrojeń i serwisowania. Każda pozycja ma własną deklarację 1–8 albo `+`, stanowisko i flagę zatwierdzenia. Powiązania z formami są osobnymi rekordami `service_shift_report_moulds` o rolach `from`, `to`, `serviced`; umożliwia to filtrowanie historii po konkretnej formie.
 
@@ -101,6 +101,12 @@ Widoki frontendu nie stanowią granicy bezpieczeństwa: każda operacja zapisu m
 **Akceptacja:** zmiana zadania lub zakresu dat przelicza sumę i miesiące; godziny z niewłaściwego źródła STK nie są doliczane; brak stawki miesięcznej używa średniej tylko dla tego samego STK.
 
 ## 10. Wymagania dotyczące danych i działania
+
+`FR-REPORT-04` Administrator może wysłać email z raportami produkcji, serwisu i przezbrojeń z wybranego dnia w Analityka → Raporty. MES → Settings pozwala superadminowi ustawić odbiorców, adres nadawcy i dwie godziny codziennej wysyłki według czasu serwera oraz ręcznie wysłać raport z wybranej daty. Ręczna wysyłka używa zapisanych ustawień. Pusta lista odbiorców wyłącza automat. Wiadomość HTML zawiera dwie tabele: **Maszyny** z pracą produkcyjną oraz **Serwis** z serwisowaniem i przezbrojeniami. Tabele pokazują datę, operatora, zlecenie, formy, stanowisko, deklarację i stan zatwierdzenia; wersja tekstowa pozostaje dostępna. Rejestr `report_email_send_slots` zapobiega automatycznej powtórce każdej z dwóch wysyłek po ponownym uruchomieniu backendu; ręczne ponowienie pozostaje możliwe.
+
+Serwer SMTP, port, użytkownik, hasło, nadawca i rodzaj połączenia są konfigurowane w MES → Settings. Hasło jest szyfrowane w bazie i nigdy nie jest zwracane przez API. Backend przy pierwszym zapisie hasła tworzy prywatny plik `backend/.report_email.key` z uprawnieniami `0600`. Można zamiast tego ustawić stały `REPORT_EMAIL_ENCRYPTION_KEY` (Fernet) w środowisku procesu. Klucz musi być zachowany przy wdrożeniach i odtwarzaniu bazy; utrata klucza uniemożliwia odszyfrowanie zapisanego hasła. Dotychczasowe zmienne `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_STARTTLS` i `SMTP_SSL` służą jako wartości domyślne podczas przejścia na ustawienia z panelu. Czas wysyłki odpowiada lokalnemu czasowi procesu backendu.
+
+**Akceptacja:** ręczna wysyłka wymaga wskazania dnia i zwraca liczbę pozycji; bez odbiorców, nadawcy lub konfiguracji SMTP pojawia się błąd; automat wysyła raport danego dnia po razie o każdej z dwóch godzin, także po restarcie lub przy wielu procesach backendu.
 
 `DR-01` Relacje do form mają zachowywać `moulds.id` tam, gdzie to możliwe. Numer formy służy do prezentacji i do mapowania z systemów zewnętrznych; takie mapowanie musi być jawne i odporne na podobne numery.
 

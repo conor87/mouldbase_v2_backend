@@ -42,8 +42,9 @@ from models.mes_session import MesSessionLog  # before create_all
 from routers.mes_session import router as mes_session_router
 from models.service_guide import ServiceGuide, ServiceGuideStep  # before create_all
 from routers.service_guides import router as service_guides_router
-from models.settings import SystemSetting  # before create_all
+from models.settings import SystemSetting, ReportEmailDelivery  # before create_all
 from routers.settings import router as settings_router
+from routers.report_email import router as report_email_router, report_email_scheduler
 from routers.work_hours import router as work_hours_router
 from license import license_middleware, router as license_router
 #test
@@ -83,6 +84,14 @@ app.add_middleware(
        
 Base.metadata.create_all(bind=engine)
 with engine.begin() as conn:
+    conn.execute(text("ALTER TABLE system_settings ALTER COLUMN value TYPE TEXT"))
+    conn.execute(text("""DO $$ BEGIN
+        IF to_regclass('public.report_email_deliveries') IS NOT NULL THEN
+            INSERT INTO report_email_send_slots (report_date, send_slot, sent_at)
+            SELECT report_date, 'first', sent_at FROM report_email_deliveries
+            ON CONFLICT DO NOTHING;
+        END IF;
+    END $$"""))
     conn.execute(text("ALTER TABLE moulds ADD COLUMN IF NOT EXISTS storage_location TEXT"))
     conn.execute(text("ALTER TABLE service_guides ADD COLUMN IF NOT EXISTS mould_id INTEGER"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_service_guides_mould_id ON service_guides (mould_id)"))
@@ -154,6 +163,7 @@ app.include_router(analytics_router)
 app.include_router(mes_session_router)
 app.include_router(service_guides_router)
 app.include_router(settings_router)
+app.include_router(report_email_router)
 app.include_router(work_hours_router)
 
 def auto_release_assigned_workstations(db: Session, released_at: datetime) -> tuple[int, int, int]:
@@ -265,6 +275,7 @@ async def auto_release_workstations_daily():
 @app.on_event("startup")
 async def startup_event():
     asyncio.create_task(auto_release_workstations_daily())
+    asyncio.create_task(report_email_scheduler())
 
 
 

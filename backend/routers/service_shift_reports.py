@@ -1,13 +1,12 @@
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func
 
 from db.database import db_dependency
 from models.changeovers import Changeover
-from models.mes_session import MesSessionLog
 from models.mould import Mould
 from models.service import ServiceLog, ServiceShiftReport, ServiceShiftReportMould, ServiceWorkstation
 from models.user import Users
@@ -73,14 +72,12 @@ class ReportRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-def active_shift_start(db, operator_id: int) -> datetime | None:
-    latest = (
-        db.query(MesSessionLog)
-        .filter(MesSessionLog.user_id == operator_id, MesSessionLog.action.in_(["login", "logout"]))
-        .order_by(MesSessionLog.created_at.desc(), MesSessionLog.id.desc())
-        .first()
-    )
-    return latest.created_at if latest and latest.action == "login" else None
+def active_shift_start(db, operator_id: int, report_date: date | None = None) -> datetime:
+    # Keep all work from today available after the operator logs in again.
+    day = report_date or date.today()
+    if day > date.today():
+        raise HTTPException(status_code=422, detail="Nie można sporządzić raportu z przyszłego dnia.")
+    return datetime.combine(day, time.min)
 
 
 def shift_items(db, username: str, started_at: datetime) -> list[ShiftItem]:
@@ -90,6 +87,7 @@ def shift_items(db, username: str, started_at: datetime) -> list[ShiftItem]:
         .filter(
             ServiceLog.operator == username,
             ServiceLog.created_at >= started_at.isoformat(timespec="seconds"),
+            ServiceLog.created_at < (started_at + timedelta(days=1)).isoformat(timespec="seconds"),
             ServiceLog.created_at <= now.isoformat(),
         )
         .order_by(ServiceLog.created_at, ServiceLog.id)
@@ -99,7 +97,7 @@ def shift_items(db, username: str, started_at: datetime) -> list[ShiftItem]:
     for log in logs:
         try:
             logged_at = datetime.fromisoformat(log.created_at)
-            if not started_at <= logged_at <= now:
+            if not started_at <= logged_at < started_at + timedelta(days=1) or logged_at > now:
                 continue
         except (TypeError, ValueError):
             continue
@@ -191,8 +189,8 @@ def sync_report_moulds(report: ServiceShiftReport, moulds: list[ReportMould]) ->
 
 
 @router.get("/current", response_model=CurrentShift)
-def current_shift(db: db_dependency, user=Depends(get_current_user)):
-    started_at = active_shift_start(db, user["id"])
+def current_shift(db: db_dependency, user=Depends(get_current_user), report_date: date | None = Query(None)):
+    started_at = active_shift_start(db, user["id"], report_date)
     if started_at is None:
         return CurrentShift(shift_started_at=None, items=[])
     items = shift_items(db, user["username"], started_at)
@@ -200,8 +198,8 @@ def current_shift(db: db_dependency, user=Depends(get_current_user)):
         (report.item_type, report.item_id): report
         for report in db.query(ServiceShiftReport).filter(
             ServiceShiftReport.operator_id == user["id"],
-            ServiceShiftReport.shift_started_at == started_at,
-        ).all()
+            ServiceShiftReport.report_date == started_at.date(),
+        ).order_by(ServiceShiftReport.shift_started_at).all()
     }
     for item in items:
         report = saved.get((item.item_type, item.item_id))
@@ -216,17 +214,17 @@ def current_shift(db: db_dependency, user=Depends(get_current_user)):
 
 
 @router.put("/current", response_model=ReportRead)
-def save_choice(payload: ReportChoice, db: db_dependency, user=Depends(get_current_user)):
-    started_at = active_shift_start(db, user["id"])
+def save_choice(payload: ReportChoice, db: db_dependency, user=Depends(get_current_user), report_date: date | None = Query(None)):
+    started_at = active_shift_start(db, user["id"], report_date)
     if started_at is None:
         raise HTTPException(status_code=409, detail="Brak aktywnej sesji MES.")
     item = next((row for row in shift_items(db, user["username"], started_at)
                  if (row.item_type, row.item_id) == (payload.item_type, payload.item_id)), None)
     if item is None:
-        raise HTTPException(status_code=403, detail="Zlecenie nie należy do bieżącej zmiany operatora.")
+        raise HTTPException(status_code=403, detail="Zlecenie nie należy do czynności operatora z wybranego dnia.")
     approved = db.query(ServiceShiftReport.id).filter(
         ServiceShiftReport.operator_id == user["id"],
-        ServiceShiftReport.shift_started_at == started_at,
+        ServiceShiftReport.report_date == started_at.date(),
         ServiceShiftReport.czy_zatwierdzony.is_(True),
     ).first()
     if approved:
@@ -234,10 +232,10 @@ def save_choice(payload: ReportChoice, db: db_dependency, user=Depends(get_curre
 
     report = db.query(ServiceShiftReport).filter(
         ServiceShiftReport.operator_id == user["id"],
-        ServiceShiftReport.shift_started_at == started_at,
+        ServiceShiftReport.report_date == started_at.date(),
         ServiceShiftReport.item_type == item.item_type,
         ServiceShiftReport.item_id == item.item_id,
-    ).first()
+    ).order_by(ServiceShiftReport.shift_started_at.desc()).first()
     if report is None:
         report = ServiceShiftReport(
             report_date=started_at.date(), shift_started_at=started_at,
@@ -255,8 +253,8 @@ def save_choice(payload: ReportChoice, db: db_dependency, user=Depends(get_curre
 
 
 @router.post("/current/confirm", response_model=CurrentShift)
-def confirm_current_report(db: db_dependency, user=Depends(get_current_user)):
-    started_at = active_shift_start(db, user["id"])
+def confirm_current_report(db: db_dependency, user=Depends(get_current_user), report_date: date | None = Query(None)):
+    started_at = active_shift_start(db, user["id"], report_date)
     if started_at is None:
         raise HTTPException(status_code=409, detail="Brak aktywnej sesji MES.")
     items = shift_items(db, user["username"], started_at)
@@ -264,7 +262,7 @@ def confirm_current_report(db: db_dependency, user=Depends(get_current_user)):
         raise HTTPException(status_code=409, detail="Brak zleceń do zatwierdzenia.")
     reports = db.query(ServiceShiftReport).filter(
         ServiceShiftReport.operator_id == user["id"],
-        ServiceShiftReport.shift_started_at == started_at,
+        ServiceShiftReport.report_date == started_at.date(),
     ).all()
     saved = {(row.item_type, row.item_id): row for row in reports}
     if any((item.item_type, item.item_id) not in saved for item in items):
@@ -275,24 +273,24 @@ def confirm_current_report(db: db_dependency, user=Depends(get_current_user)):
         sync_report_moulds(report, item.moulds)
         report.workstation_names = item.workstation_names or report.workstation_names
     db.commit()
-    return current_shift(db, user)
+    return current_shift(db, user, report_date)
 
 
 @router.post("/current/unconfirm", response_model=CurrentShift)
-def unconfirm_current_report(db: db_dependency, user=Depends(get_current_user)):
-    started_at = active_shift_start(db, user["id"])
+def unconfirm_current_report(db: db_dependency, user=Depends(get_current_user), report_date: date | None = Query(None)):
+    started_at = active_shift_start(db, user["id"], report_date)
     if started_at is None:
         raise HTTPException(status_code=409, detail="Brak aktywnej sesji MES.")
     reports = db.query(ServiceShiftReport).filter(
         ServiceShiftReport.operator_id == user["id"],
-        ServiceShiftReport.shift_started_at == started_at,
+        ServiceShiftReport.report_date == started_at.date(),
     ).all()
     if not any(row.czy_zatwierdzony for row in reports):
         raise HTTPException(status_code=409, detail="Raport nie jest zatwierdzony.")
     for report in reports:
         report.czy_zatwierdzony = False
     db.commit()
-    return current_shift(db, user)
+    return current_shift(db, user, report_date)
 
 
 @router.get("/", response_model=list[ReportRead], dependencies=[Depends(admin_required)])
