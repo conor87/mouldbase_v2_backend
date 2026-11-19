@@ -218,8 +218,14 @@ def _table(title, headers, rows):
 
 
 def _message_body(db, report_date):
-    production = machine_reports(db, report_date)
-    service = service_reports(db, report_date=report_date)
+    production = sorted(
+        machine_reports(db, report_date),
+        key=lambda row: ((row.workstation_names or "").casefold(), row.order_number.casefold(), row.operator_name.casefold()),
+    )
+    service = sorted(
+        service_reports(db, report_date=report_date),
+        key=lambda row: (row.operator_name.casefold(), (row.workstation_names or "").casefold(), row.item_type, row.item_id),
+    )
     lines = [f"Raporty operatorów z dnia {report_date:%d.%m.%Y}", ""]
     lines.extend([f"Maszyny ({len(production)}):", "Operator | Zlecenie | Stanowisko | Wyrób | Deklaracja | Zatwierdzony"])
     for row in production:
