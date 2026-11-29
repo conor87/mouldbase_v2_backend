@@ -227,9 +227,9 @@ def _message_body(db, report_date):
         key=lambda row: (row.operator_name.casefold(), (row.workstation_names or "").casefold(), row.item_type, row.item_id),
     )
     lines = [f"Raporty operatorów z dnia {report_date:%d.%m.%Y}", ""]
-    lines.extend([f"Maszyny ({len(production)}):", "Operator | Zlecenie | Stanowisko | Wyrób | Deklaracja | Zatwierdzony"])
+    lines.extend([f"Maszyny ({len(production)}):", "Operator | Zlecenie | Zespół | Stanowisko | Wyrób | Deklaracja | Zatwierdzony"])
     for row in production:
-        lines.append(_line(row.operator_name, row.order_number, row.workstation_names,
+        lines.append(_line(row.operator_name, row.order_number, row.team, row.workstation_names,
                            row.product_name, "+ Wykona" if row.is_completed else f"{row.remaining_hours} godz.",
                            "Tak" if row.czy_zatwierdzony else "Nie"))
     lines.extend(["", f"Serwis ({len(service)}):",
@@ -241,7 +241,7 @@ def _message_body(db, report_date):
                            row.workstation_names, "+ Wykona" if row.is_completed else f"{row.remaining_hours} godz.",
                            "Tak" if row.czy_zatwierdzony else "Nie"))
     production_rows = [
-        (row.operator_name, row.order_number, row.workstation_names, row.product_name,
+        (row.operator_name, row.order_number, row.team, row.workstation_names, row.product_name,
          "+ Wykona" if row.is_completed else f"{row.remaining_hours} godz.",
          "Tak" if row.czy_zatwierdzony else "Nie")
         for row in production
@@ -267,7 +267,7 @@ def _message_body(db, report_date):
         '<h1 style="margin:0;color:#ffffff;font-size:24px">Raporty operatorów</h1>'
         f'<p style="margin:8px 0 0;color:#cbd5e1;font-size:15px">{report_date:%d.%m.%Y} · '
         f'{len(production) + len(service)} pozycji</p></div>'
-        + _table("Maszyny", ("Operator", "Zlecenie", "Stanowisko", "Wyrób", "Deklaracja", "Zatwierdzony"), production_rows)
+        + _table("Maszyny", ("Operator", "Zlecenie", "Zespół", "Stanowisko", "Wyrób", "Deklaracja", "Zatwierdzony"), production_rows)
         + _table("Serwis", ("Operator", "Rodzaj", "Zlecenie", "Z formy", "Na formę", "Forma serwisowana", "Stanowisko", "Deklaracja", "Zatwierdzony"), service_rows)
         + '<p style="margin:28px 0 0;color:#64748b;font-size:12px">Wiadomość wygenerowana automatycznie przez MouldBook 2.0.</p>'
         '</div></body></html>'

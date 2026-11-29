@@ -14,6 +14,7 @@ router = APIRouter(prefix="/machine-shift-reports", tags=["machine-shift-reports
 
 class ReportChoice(BaseModel):
     order_id: int
+    workstation_id: int
     remaining_hours: int | None = Field(default=None, ge=1, le=8)
     is_completed: bool = False
 
@@ -26,6 +27,7 @@ class ReportChoice(BaseModel):
 
 class ShiftOrder(BaseModel):
     order_id: int
+    workstation_id: int
     order_number: str
     team: str | None = None
     product_name: str | None = None
@@ -47,6 +49,7 @@ class ReportRead(BaseModel):
     operator_id: int
     operator_name: str
     order_id: int
+    workstation_id: int | None
     order_number: str
     team: str | None
     product_name: str | None
@@ -70,10 +73,11 @@ def active_shift_start(db, operator_id: int, report_date: date | None = None) ->
 
 def shift_orders(db, operator_id: int, started_at: datetime):
     return (
-        db.query(ProductionOrder)
+        db.query(ProductionOrder, Workstation)
         .join(ProductionTask, ProductionTask.order_id == ProductionOrder.id)
         .join(Operation, Operation.task_id == ProductionTask.id)
         .join(OperationLog, OperationLog.operation_id == Operation.id)
+        .join(Workstation, Workstation.id == OperationLog.workstation_id)
         .join(MachineStatus, MachineStatus.id == OperationLog.status_id)
         .filter(
             OperationLog.user_id == operator_id,
@@ -84,7 +88,7 @@ def shift_orders(db, operator_id: int, started_at: datetime):
             or_(OperationLog.note.is_(None), OperationLog.note != "Wylogowanie"),
         )
         .distinct()
-        .order_by(ProductionOrder.order_number)
+        .order_by(Workstation.name, ProductionOrder.order_number)
         .all()
     )
 
@@ -121,6 +125,7 @@ def report_payload(report, operator_name, order, workstation_names=None):
         operator_id=report.operator_id,
         operator_name=operator_name,
         order_id=report.order_id,
+        workstation_id=report.workstation_id,
         order_number=order.order_number,
         team=order.team,
         product_name=order.product_name,
@@ -141,9 +146,8 @@ def current_shift(db: db_dependency, user=Depends(get_current_user), report_date
         return CurrentShift(shift_started_at=None, orders=[])
 
     orders = shift_orders(db, operator_id, started_at)
-    workstation_names = workstation_names_by_order(db, operator_id, started_at)
     saved = {
-        row.order_id: row
+        (row.order_id, row.workstation_id): row
         for row in db.query(MachineShiftReport).filter(
             MachineShiftReport.operator_id == operator_id,
             MachineShiftReport.report_date == started_at.date(),
@@ -154,15 +158,16 @@ def current_shift(db: db_dependency, user=Depends(get_current_user), report_date
         orders=[
             ShiftOrder(
                 order_id=order.id,
+                workstation_id=workstation.id,
                 order_number=order.order_number,
                 team=order.team,
                 product_name=order.product_name,
-                workstation_names=workstation_names.get(order.id) or (saved[order.id].workstation_names if order.id in saved else None),
-                remaining_hours=saved[order.id].remaining_hours if order.id in saved else None,
-                is_completed=saved[order.id].is_completed if order.id in saved else False,
-                czy_zatwierdzony=saved[order.id].czy_zatwierdzony if order.id in saved else False,
+                workstation_names=workstation.name,
+                remaining_hours=saved[(order.id, workstation.id)].remaining_hours if (order.id, workstation.id) in saved else None,
+                is_completed=saved[(order.id, workstation.id)].is_completed if (order.id, workstation.id) in saved else False,
+                czy_zatwierdzony=saved[(order.id, workstation.id)].czy_zatwierdzony if (order.id, workstation.id) in saved else False,
             )
-            for order in orders
+            for order, workstation in orders
         ],
     )
 
@@ -173,9 +178,11 @@ def save_current_choice(payload: ReportChoice, db: db_dependency, user=Depends(g
     started_at = active_shift_start(db, operator_id, report_date)
     if started_at is None:
         raise HTTPException(status_code=409, detail="Brak aktywnej sesji MES.")
-    order = next((item for item in shift_orders(db, operator_id, started_at) if item.id == payload.order_id), None)
-    if order is None:
-        raise HTTPException(status_code=403, detail="Zlecenie nie należy do czynności operatora z wybranego dnia.")
+    match = next(((order, workstation) for order, workstation in shift_orders(db, operator_id, started_at)
+                  if order.id == payload.order_id and workstation.id == payload.workstation_id), None)
+    if match is None:
+        raise HTTPException(status_code=403, detail="Zlecenie i maszyna nie należą do czynności operatora z wybranego dnia.")
+    order, workstation = match
 
     already_confirmed = db.query(MachineShiftReport.id).filter(
         MachineShiftReport.operator_id == operator_id,
@@ -188,6 +195,7 @@ def save_current_choice(payload: ReportChoice, db: db_dependency, user=Depends(g
     report = db.query(MachineShiftReport).filter(
         MachineShiftReport.operator_id == operator_id,
         MachineShiftReport.order_id == order.id,
+        MachineShiftReport.workstation_id == workstation.id,
         MachineShiftReport.report_date == started_at.date(),
     ).order_by(MachineShiftReport.shift_started_at.desc()).first()
     if report is None:
@@ -196,11 +204,12 @@ def save_current_choice(payload: ReportChoice, db: db_dependency, user=Depends(g
             shift_started_at=started_at,
             operator_id=operator_id,
             order_id=order.id,
+            workstation_id=workstation.id,
         )
         db.add(report)
     report.remaining_hours = payload.remaining_hours
     report.is_completed = payload.is_completed
-    report.workstation_names = workstation_names_by_order(db, operator_id, started_at).get(order.id)
+    report.workstation_names = workstation.name
     db.commit()
     db.refresh(report)
     return report_payload(report, user["username"], order)
@@ -220,14 +229,13 @@ def confirm_current_report(db: db_dependency, user=Depends(get_current_user), re
         MachineShiftReport.operator_id == operator_id,
         MachineShiftReport.report_date == started_at.date(),
     ).all()
-    report_by_order = {report.order_id: report for report in reports}
-    if any(order.id not in report_by_order for order in orders):
-        raise HTTPException(status_code=409, detail="Wybierz deklarację dla każdego zlecenia.")
+    report_by_order = {(report.order_id, report.workstation_id): report for report in reports}
+    if any((order.id, workstation.id) not in report_by_order for order, workstation in orders):
+        raise HTTPException(status_code=409, detail="Wybierz deklarację dla każdego zlecenia na każdej maszynie.")
 
-    workstation_names = workstation_names_by_order(db, operator_id, started_at)
-    for order in orders:
-        report_by_order[order.id].czy_zatwierdzony = True
-        report_by_order[order.id].workstation_names = workstation_names.get(order.id) or report_by_order[order.id].workstation_names
+    for order, workstation in orders:
+        report_by_order[(order.id, workstation.id)].czy_zatwierdzony = True
+        report_by_order[(order.id, workstation.id)].workstation_names = workstation.name
     db.commit()
     return current_shift(db, user, report_date)
 
@@ -262,6 +270,12 @@ def list_reports(db: db_dependency, report_date: date | None = Query(None)):
     rows = query.order_by(
         MachineShiftReport.shift_started_at.desc(), MachineShiftReport.operator_id, ProductionOrder.order_number
     ).all()
+    # Old reports could contain several machines in one text field. Once separate
+    # machine reports exist, keep that legacy aggregate out of analytics and email.
+    detailed_keys = {
+        (report.operator_id, report.order_id, report.report_date)
+        for report, _, _ in rows if report.workstation_id is not None
+    }
     return [
         report_payload(
             report,
@@ -271,4 +285,6 @@ def list_reports(db: db_dependency, report_date: date | None = Query(None)):
             if not report.workstation_names else None,
         )
         for report, username, order in rows
+        if report.workstation_id is not None
+        or (report.operator_id, report.order_id, report.report_date) not in detailed_keys
     ]

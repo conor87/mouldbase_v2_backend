@@ -126,7 +126,7 @@ class OperationLog(Base):
 class MachineShiftReport(Base):
     __tablename__ = "machine_shift_reports"
     __table_args__ = (
-        UniqueConstraint("operator_id", "order_id", "shift_started_at", name="uq_machine_shift_report_order"),
+        UniqueConstraint("operator_id", "order_id", "workstation_id", "shift_started_at", name="uq_machine_shift_report_order_workstation"),
         CheckConstraint("remaining_hours BETWEEN 1 AND 8 OR remaining_hours IS NULL", name="ck_machine_shift_report_hours"),
         CheckConstraint("is_completed OR remaining_hours IS NOT NULL", name="ck_machine_shift_report_choice"),
         CheckConstraint("NOT is_completed OR remaining_hours IS NULL", name="ck_machine_shift_report_completed"),
@@ -137,6 +137,7 @@ class MachineShiftReport(Base):
     shift_started_at = Column(DateTime, nullable=False)
     operator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     order_id = Column(Integer, ForeignKey("production_orders.id"), nullable=False, index=True)
+    workstation_id = Column(Integer, ForeignKey("workstations.id", ondelete="SET NULL"), nullable=True, index=True)
     remaining_hours = Column(Integer, nullable=True)
     is_completed = Column(Boolean, nullable=False, default=False)
     czy_zatwierdzony = Column(Boolean, nullable=False, default=False)

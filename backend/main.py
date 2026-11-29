@@ -99,6 +99,20 @@ with engine.begin() as conn:
     conn.execute(text("ALTER TABLE service_guide_steps ADD COLUMN IF NOT EXISTS extra_photo_2 TEXT"))
     conn.execute(text("ALTER TABLE machine_shift_reports ADD COLUMN IF NOT EXISTS czy_zatwierdzony BOOLEAN NOT NULL DEFAULT FALSE"))
     conn.execute(text("ALTER TABLE machine_shift_reports ADD COLUMN IF NOT EXISTS workstation_names TEXT"))
+    conn.execute(text("ALTER TABLE machine_shift_reports ADD COLUMN IF NOT EXISTS workstation_id INTEGER"))
+    conn.execute(text("""
+        UPDATE machine_shift_reports r SET workstation_id = w.id
+        FROM workstations w
+        WHERE r.workstation_id IS NULL AND r.workstation_names = w.name
+    """))
+    conn.execute(text("ALTER TABLE machine_shift_reports DROP CONSTRAINT IF EXISTS uq_machine_shift_report_order"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_machine_shift_report_order_workstation ON machine_shift_reports (operator_id, order_id, workstation_id, shift_started_at)"))
+    conn.execute(text("""DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_machine_shift_reports_workstation_id') THEN
+            ALTER TABLE machine_shift_reports ADD CONSTRAINT fk_machine_shift_reports_workstation_id
+            FOREIGN KEY (workstation_id) REFERENCES workstations(id) ON DELETE SET NULL;
+        END IF;
+    END $$"""))
     conn.execute(text("ALTER TABLE service_log ADD COLUMN IF NOT EXISTS workstation_id INTEGER"))
     conn.execute(text("""
         INSERT INTO service_shift_report_moulds (report_id, mould_id, role, mould_number)
