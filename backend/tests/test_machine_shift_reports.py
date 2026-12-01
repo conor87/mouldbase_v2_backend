@@ -68,12 +68,28 @@ class MachineShiftReportTests(unittest.TestCase):
                                                  remaining_hours=5), db, identity, day)
                 confirm_current_report(db, identity, day)
 
+                next_operator = Users(username="next_operator")
+                db.add(next_operator)
+                db.flush()
+                db.add(OperationLog(operation_id=operation.id, status_id=status.id,
+                                    workstation_id=machines[0].id, user_id=next_operator.id,
+                                    created_at=datetime.now()))
+                db.commit()
+                next_identity = {"id": next_operator.id, "username": next_operator.username}
+                self.assertEqual(len(current_shift(db, identity, day).orders), 2)
+                self.assertEqual(len(current_shift(db, next_identity, day).orders), 1)
+                save_current_choice(ReportChoice(order_id=order.id,
+                                                 workstation_id=machines[0].id,
+                                                 remaining_hours=4), db, next_identity, day)
+
                 reports = db.query(MachineShiftReport).all()
-                self.assertEqual(len(reports), 2)
-                self.assertEqual({report.workstation_id: report.remaining_hours
+                self.assertEqual(len(reports), 3)
+                self.assertEqual({(report.operator_id, report.workstation_id): report.remaining_hours
                                   for report in reports},
-                                 {machines[0].id: 2, machines[1].id: 5})
-                self.assertTrue(all(report.czy_zatwierdzony for report in reports))
-                self.assertEqual(len(list_reports(db, day)), 2)
+                                 {(user.id, machines[0].id): 2,
+                                  (user.id, machines[1].id): 5,
+                                  (next_operator.id, machines[0].id): 4})
+                self.assertTrue(all(report.czy_zatwierdzony for report in reports if report.operator_id == user.id))
+                self.assertEqual(len(list_reports(db, day)), 3)
         finally:
             engine.dispose()
