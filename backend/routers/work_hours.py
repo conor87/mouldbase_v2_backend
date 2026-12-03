@@ -1,7 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import text
+from sqlalchemy import Date, String, bindparam, text
 from sqlalchemy.orm import Session
 
 from db.database import get_db
@@ -72,9 +72,11 @@ ENTRIES_SQL = """
 """
 
 
-def check_sources(db: Session):
+def check_sources(db: Session, source_names=None):
     missing = []
     for table, required_columns in SOURCE_COLUMNS.items():
+        if source_names is not None and table not in source_names:
+            continue
         columns = set(db.execute(text("""
             SELECT a.attname
             FROM pg_class c
@@ -87,6 +89,72 @@ def check_sources(db: Session):
             missing.append(table)
     if missing:
         raise HTTPException(503, f"Brak wymaganych kolumn w tabelach: {', '.join(missing)}")
+
+
+@router.get("/workstations")
+def list_workstations(db: Session = Depends(get_db)):
+    check_sources(db, {"work_hours", "stk"})
+    return db.execute(text("""
+        WITH machine_stk AS (
+            SELECT item::text AS item, min(name::text) AS stk FROM stk GROUP BY item::text
+        )
+        SELECT DISTINCT w.machine::text AS workstation
+        FROM work_hours w
+        JOIN machine_stk s ON s.item = w.machine::text
+        WHERE s.stk IN ('1', '2', '3', '4', '5')
+          AND w.machine IS NOT NULL AND btrim(w.machine::text) <> ''
+        ORDER BY workstation
+    """)).scalars().all()
+
+
+@router.get("/orders-by-workstation")
+def orders_by_workstation(
+    workstation: list[str] = Query(default=[]),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Data od musi być nie późniejsza niż data do")
+    selected = sorted({name for name in workstation if name.strip()})
+    if not selected:
+        return {"orders": [], "total_hours": 0, "workstation_count": 0}
+    check_sources(db, {"work_hours", "stk"})
+    query = text("""
+        WITH machine_stk AS (
+            SELECT item::text AS item, min(name::text) AS stk FROM stk GROUP BY item::text
+        ), dated AS (
+            SELECT COALESCE(NULLIF(btrim(w.task::text), ''), 'Brak zlecenia') AS task,
+                   w.hours::numeric AS hours, w."YEAR" AS year, w."MONTH" AS month,
+                   CASE WHEN w."YEAR" BETWEEN 1 AND 9999
+                             AND w."MONTH" BETWEEN 1 AND 12 AND w."DAY" BETWEEN 1 AND 31
+                        THEN make_date(w."YEAR", w."MONTH", 1) + (w."DAY" - 1)
+                        ELSE NULL END AS work_date
+            FROM work_hours w
+            JOIN machine_stk s ON s.item = w.machine::text
+            WHERE s.stk IN ('1', '2', '3', '4', '5')
+              AND w.machine::text IN :workstations
+        )
+        SELECT task, SUM(hours) AS hours
+        FROM dated
+        WHERE EXTRACT(YEAR FROM work_date) = year
+          AND EXTRACT(MONTH FROM work_date) = month
+          AND (:date_from IS NULL OR work_date >= :date_from)
+          AND (:date_to IS NULL OR work_date <= :date_to)
+        GROUP BY task
+        HAVING SUM(hours) > 0
+        ORDER BY hours DESC, task
+    """).bindparams(
+        bindparam("workstations", expanding=True, type_=String()),
+        bindparam("date_from", type_=Date()),
+        bindparam("date_to", type_=Date()),
+    )
+    rows = db.execute(query, {
+        "workstations": selected, "date_from": date_from, "date_to": date_to,
+    }).mappings().all()
+    orders = [{"task": row["task"], "hours": float(row["hours"])} for row in rows]
+    return {"orders": orders, "total_hours": sum(row["hours"] for row in orders),
+            "workstation_count": len(selected)}
 
 
 @router.get("/tasks")
